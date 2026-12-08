@@ -75,4 +75,13 @@ describe('Monaco language preload', () => {
     expect(appSrc).toContain('lockNetworkExceptLiveShare');
     expect(appSrc).not.toMatch(/window\.addEventListener\('load'[\s\S]*window\.fetch\s*=/);
   });
+
+  it('does not cycle languages on the live editor model', () => {
+    const preloadSrc = readFileSync(join(root, 'client/monaco-preload.js'), 'utf-8');
+    expect(preloadSrc).not.toMatch(/editor\?\.getModel/);
+    expect(preloadSrc).toMatch(/createModel\?\.\(\s*['"]{2}\s*,\s*['"]plaintext['"]\s*\)/);
+    const preloadCall = appSrc.match(/MonacoPreload\.preload\(\{[\s\S]*?\n\s*\}\)/)?.[0] || '';
+    expect(preloadCall).toContain('languageIds');
+    expect(preloadCall).not.toMatch(/\beditor\b/);
+  });
 });

@@ -549,8 +549,7 @@ async function preloadEditorAssets() {
         requireFn: require,
         fetchFn: window.__origFetch || window.fetch?.bind(window),
         monacoApi: monaco,
-        languageIds: Object.keys(supportedLanguages),
-        editor
+        languageIds: Object.keys(supportedLanguages)
     });
     window.__monacoWarmModels = models;
 }
