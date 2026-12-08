@@ -116,13 +116,20 @@
     monacoApi.editor.setModelLanguage(model, 'plaintext');
   }
 
-  async function preload({ requireFn, fetchFn, monacoApi, languageIds, editor } = {}) {
+  async function preload({ requireFn, fetchFn, monacoApi, languageIds } = {}) {
     const ids = languageIds || Object.keys(LANGUAGE_MODULES);
     await requireModules(requireFn, modulesFor(ids));
     await prefetchWorkers(fetchFn);
     const models = warmWorkers(monacoApi);
-    const model = editor?.getModel?.() || models[0];
-    await activateLanguages(monacoApi, model, ids);
+    // Use a disposable model — cycling languages on the live editor flashes the preview pane.
+    const scratch = monacoApi?.editor?.createModel?.('', 'plaintext') || models[0];
+    try {
+      await activateLanguages(monacoApi, scratch, ids);
+    } finally {
+      if (scratch && models.indexOf(scratch) === -1) {
+        try { scratch.dispose(); } catch {}
+      }
+    }
     await waitForWorkers();
     await waitUntilNetworkSettled();
     return models;
