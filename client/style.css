@@ -606,6 +606,14 @@ select {
     pointer-events: none; /* don't block toolbar clicks */
 }
 
+.live-indicator[data-tone="warn"] {
+    background: #b9770e;
+}
+
+.live-indicator[data-tone="error"] {
+    background: #7b241c;
+}
+
 @media (max-width: 600px) {
   .live-indicator {
     top: auto;

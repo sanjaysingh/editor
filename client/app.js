@@ -521,6 +521,7 @@ function initializeEditor() {
     if (typeof window.liveShareFlushPending === 'function') {
         window.liveShareFlushPending();
     }
+    window.__editorReady = true;
 
     preloadEditorAssets().finally(() => {
         lockNetworkExceptLiveShare();

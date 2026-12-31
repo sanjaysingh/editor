@@ -3,9 +3,19 @@ import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
+  MAX_SHARE_BYTES,
+  HEARTBEAT_INTERVAL_MS,
+  IDLE_STOP_MS,
   buildShareLink,
   stripLegacyShareQuery,
-  applySharedEditorState
+  applySharedEditorState,
+  utf8ByteLength,
+  isContentTooLarge,
+  canJoinSnapshot,
+  shouldApplyRemoteVersion,
+  nextReconnectDelay,
+  shouldStopForIdle,
+  isSocketOpen
 } from './load-live-share-utils.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -110,5 +120,59 @@ describe('live-share.js integration', () => {
     expect(liveShareSrc).toContain('applySharedEditorState');
     expect(liveShareSrc).toContain('PreviewSupport.preview');
     expect(liveShareSrc).toContain('refreshPreview');
+  });
+
+  it('joins active sessions even when the snapshot has no content yet', () => {
+    expect(liveShareSrc).toContain('canJoinSnapshot');
+    expect(liveShareSrc).toContain('connectViewer(formatted)');
+    expect(liveShareSrc).not.toMatch(/if \(ok\) connectViewer/);
+  });
+
+  it('reconnects, heartbeats, and stops after long idle', () => {
+    expect(liveShareSrc).toContain('scheduleReconnect');
+    expect(liveShareSrc).toContain("type: 'ping'");
+    expect(liveShareSrc).toContain('startIdleWatch');
+    expect(liveShareSrc).toContain('15 minutes of inactivity');
+    expect(liveShareSrc).toContain('waitForEditor');
+    expect(liveShareSrc).toContain('64 KB');
+  });
+});
+
+describe('Live Share resilience helpers', () => {
+  it('caps shared content at 64 KB', () => {
+    expect(MAX_SHARE_BYTES).toBe(64 * 1024);
+    expect(isContentTooLarge('x'.repeat(64 * 1024))).toBe(false);
+    expect(isContentTooLarge('x'.repeat(64 * 1024 + 1))).toBe(true);
+    expect(utf8ByteLength('é')).toBe(2);
+  });
+
+  it('allows joining an active room before the first payload arrives', () => {
+    expect(canJoinSnapshot({ active: true, content: '' })).toBe(true);
+    expect(canJoinSnapshot({ active: false, content: 'abc' })).toBe(false);
+  });
+
+  it('drops stale remote versions and keeps newer ones', () => {
+    expect(shouldApplyRemoteVersion(3, 4)).toBe(true);
+    expect(shouldApplyRemoteVersion(3, 3)).toBe(false);
+    expect(shouldApplyRemoteVersion(3, 2)).toBe(false);
+    expect(shouldApplyRemoteVersion(0, 1)).toBe(true);
+  });
+
+  it('uses a modest heartbeat and a 15 minute idle stop', () => {
+    expect(HEARTBEAT_INTERVAL_MS).toBe(30000);
+    expect(IDLE_STOP_MS).toBe(15 * 60 * 1000);
+    expect(shouldStopForIdle(0, IDLE_STOP_MS)).toBe(true);
+    expect(shouldStopForIdle(1000, 1000 + IDLE_STOP_MS - 1)).toBe(false);
+  });
+
+  it('backs off reconnect attempts with a cap', () => {
+    expect(nextReconnectDelay(0, () => 0)).toBe(1000);
+    expect(nextReconnectDelay(10, () => 0)).toBe(15000);
+  });
+
+  it('treats only OPEN sockets as sendable', () => {
+    expect(isSocketOpen({ readyState: 1 })).toBe(true);
+    expect(isSocketOpen({ readyState: 0 })).toBe(false);
+    expect(isSocketOpen(null)).toBe(false);
   });
 });

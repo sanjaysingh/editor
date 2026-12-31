@@ -8,6 +8,7 @@
   const PBKDF2_ITERATIONS = 100000;
   const SALT_LEN = 16;
   const IV_LEN = 12;
+  const BASE64_CHUNK = 0x2000;
 
   function generateEncryptionKey() {
     const digits = Array.from({ length: 6 }, () => ENC_DIGITS[Math.floor(Math.random() * ENC_DIGITS.length)]).join('');
@@ -26,6 +27,15 @@
 
   function extractKeyForCrypto(key) {
     return String(key || '').replace(/[^0-9]/g, '');
+  }
+
+  function bytesToBase64(bytes) {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += BASE64_CHUNK) {
+      const chunk = bytes.subarray(i, i + BASE64_CHUNK);
+      binary += String.fromCharCode.apply(null, chunk);
+    }
+    return btoa(binary);
   }
 
   async function deriveKey(passphrase) {
@@ -54,7 +64,7 @@
     combined.set(salt, 0);
     combined.set(iv, salt.length);
     combined.set(new Uint8Array(ct), salt.length + iv.length);
-    return btoa(String.fromCharCode(...combined));
+    return bytesToBase64(combined);
   }
 
   async function decrypt(base64Cipher, passphrase) {
@@ -75,7 +85,7 @@
     return new TextDecoder().decode(dec);
   }
 
-  const api = { generateEncryptionKey, normalizeEncryptionKey, validateEncryptionKey, extractKeyForCrypto, encrypt, decrypt };
+  const api = { generateEncryptionKey, normalizeEncryptionKey, validateEncryptionKey, extractKeyForCrypto, encrypt, decrypt, bytesToBase64 };
   // Always export to root (window in browser, global in Node)
   root.LiveShareCrypto = api;
   // Also export as CommonJS module if available
