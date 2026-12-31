@@ -3,58 +3,27 @@
   const OriginalFetch = window.__origFetch || window.fetch?.bind(window);
   const OriginalWebSocket = window.__origWebSocket || window.WebSocket;
 
-  // --- Encrypted Live Share: E2E encryption utilities ---
-  const cryptoApi = typeof LiveShareCrypto !== 'undefined' ? LiveShareCrypto : (function () {
-    const ENC_DIGITS = '0123456789';
-    const PBKDF2_ITERATIONS = 100000;
-    const SALT_LEN = 16;
-    const IV_LEN = 12;
-    return {
-      generateEncryptionKey: () => {
-        const digits = Array.from({ length: 6 }, () => ENC_DIGITS[Math.floor(Math.random() * ENC_DIGITS.length)]).join('');
-        return `${digits.slice(0, 3)}-${digits.slice(3)}`;
-      },
-      normalizeEncryptionKey: (raw) => {
-        const digits = String(raw || '').replace(/[^0-9]/g, '').slice(0, 6);
-        if (digits.length === 6) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
-        return digits;
-      },
-      validateEncryptionKey: (key) => /^[0-9]{3}-[0-9]{3}$/.test(String(key || '').trim()),
-      extractKeyForCrypto: (key) => String(key || '').replace(/[^0-9]/g, ''),
-      encrypt: async (plaintext, passphrase) => {
-        const enc = new TextEncoder();
-        const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveBits']);
-        const salt = crypto.getRandomValues(new Uint8Array(SALT_LEN));
-        const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' }, keyMaterial, 256);
-        const key = await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['encrypt']);
-        const iv = crypto.getRandomValues(new Uint8Array(IV_LEN));
-        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(plaintext));
-        const combined = new Uint8Array(salt.length + iv.length + ct.byteLength);
-        combined.set(salt, 0); combined.set(iv, salt.length); combined.set(new Uint8Array(ct), salt.length + iv.length);
-        return btoa(String.fromCharCode(...combined));
-      },
-      decrypt: async (base64Cipher, passphrase) => {
-        const raw = Uint8Array.from(atob(base64Cipher), c => c.charCodeAt(0));
-        const salt = raw.slice(0, SALT_LEN);
-        const iv = raw.slice(SALT_LEN, SALT_LEN + IV_LEN);
-        const ciphertext = raw.slice(SALT_LEN + IV_LEN);
-        const enc = new TextEncoder();
-        const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveBits']);
-        const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' }, keyMaterial, 256);
-        const key = await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['decrypt']);
-        return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext));
-      }
-    };
-  })();
+  const cryptoApi = typeof LiveShareCrypto !== 'undefined' ? LiveShareCrypto : null;
+  if (!cryptoApi) {
+    console.warn('Live share: crypto utilities failed to load');
+    return;
+  }
   const generateEncryptionKey = cryptoApi.generateEncryptionKey;
   const normalizeEncryptionKey = cryptoApi.normalizeEncryptionKey;
   const validateEncryptionKey = cryptoApi.validateEncryptionKey;
   const extractKeyForCrypto = cryptoApi.extractKeyForCrypto;
   const _encrypt = cryptoApi.encrypt;
   const _decrypt = cryptoApi.decrypt;
-  // Wrap encrypt/decrypt to extract digits-only passphrase from formatted key
   const encrypt = (plaintext, passphrase) => _encrypt(plaintext, extractKeyForCrypto(passphrase));
   const decrypt = (cipher, passphrase) => _decrypt(cipher, extractKeyForCrypto(passphrase));
+
+  const utils = typeof LiveShareUtils !== 'undefined' ? LiveShareUtils : null;
+  const MAX_SHARE_BYTES = utils?.MAX_SHARE_BYTES || (64 * 1024);
+  const HEARTBEAT_INTERVAL_MS = utils?.HEARTBEAT_INTERVAL_MS || 30000;
+  const IDLE_STOP_MS = utils?.IDLE_STOP_MS || (15 * 60 * 1000);
+  const IDLE_CHECK_INTERVAL_MS = utils?.IDLE_CHECK_INTERVAL_MS || 15000;
+  const RECONNECT_GIVE_UP_MS = utils?.RECONNECT_GIVE_UP_MS || 60000;
+  const EDITOR_WAIT_MS = utils?.EDITOR_WAIT_MS || 15000;
 
   // If app.js already blocked, try to recover via iframe trick (best effort)
   let safeFetch = OriginalFetch;
@@ -66,7 +35,6 @@
       document.documentElement.appendChild(iframe);
       safeFetch = iframe.contentWindow.fetch.bind(iframe.contentWindow);
       SafeWebSocket = iframe.contentWindow.WebSocket;
-      // expose for future
       window.__origFetch = safeFetch;
       window.__origWebSocket = SafeWebSocket;
     } catch (e) {
@@ -76,6 +44,15 @@
 
   const configuredBase = window.LIVE_SHARE_BASE || document.querySelector('meta[name="live-share-base"]')?.content;
   const workerBase = (configuredBase || location.origin || '').replace(/\/?$/, '');
+
+  async function readErrorMessage(res, fallback) {
+    try {
+      const data = await res.clone().json();
+      if (data?.error) return String(data.error);
+    } catch {}
+    return fallback;
+  }
+
   const api = {
     async start(turnstileToken) {
       const res = await safeFetch(workerBase + '/api/share/start', {
@@ -83,7 +60,7 @@
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'editor' },
         body: JSON.stringify({ turnstileToken: turnstileToken || null })
       });
-      if (!res.ok) throw new Error('Failed to start share');
+      if (!res.ok) throw new Error(await readErrorMessage(res, 'Failed to start share'));
       return res.json();
     },
     async stop(key, hostToken) {
@@ -92,12 +69,12 @@
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'editor' },
         body: JSON.stringify({ key, hostToken })
       });
-      if (!res.ok) throw new Error('Failed to stop');
+      if (!res.ok) throw new Error(await readErrorMessage(res, 'Failed to stop'));
       return res.json();
     },
     async snapshot(key) {
       const res = await safeFetch(workerBase + '/api/share/snapshot/' + encodeURIComponent(key));
-      if (!res.ok) throw new Error('Failed to fetch snapshot');
+      if (!res.ok) throw new Error(await readErrorMessage(res, 'Failed to fetch snapshot'));
       return res.json();
     },
     wsUrl(key, role, token) {
@@ -109,7 +86,6 @@
     }
   };
 
-  // UI elements
   const liveMenuBtn = document.getElementById('live-share-menu-btn');
   const liveEl = document.getElementById('live-indicator');
   const shareModal = document.getElementById('share-modal');
@@ -123,17 +99,40 @@
   const joinCancelBtn = document.getElementById('join-cancel-btn');
   const joinEncInput = document.getElementById('join-encryption-key-input');
 
-  let session = { key: null, hostToken: null, role: 'idle', ws: null, encryptionKey: null };
+  let session = emptySession();
   let version = 0;
+  let appliedVersion = 0;
   let sendTimer = null;
   let liveMenuEl = null;
+  let pendingState = null;
+  let hostDisposables = [];
+  let heartbeatTimer = null;
+  let idleTimer = null;
+  let reconnectTimer = null;
+  let reconnectAttempt = 0;
+  let reconnectStartedAt = 0;
+  let lastActivityAt = 0;
+  let sendChain = Promise.resolve(false);
+  let starting = false;
+  let indicatorTimer = null;
 
-  // Normalize a user-entered key: allow ABC234 and convert to ABC-234
+  function emptySession() {
+    return {
+      key: null,
+      hostToken: null,
+      role: 'idle',
+      ws: null,
+      encryptionKey: null,
+      intentionalClose: false,
+      connection: 'idle'
+    };
+  }
+
   function normalizeKey(raw){
     const s = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (s.length >= 3) {
       const head = s.slice(0, 3).replace(/[IO]/g, '');
-      const tail = s.slice(3).replace(/[^2-9]/g, ''); // digits 2-9 only
+      const tail = s.slice(3).replace(/[^2-9]/g, '');
       const merged = (head + tail).slice(0, 6);
       if (merged.length === 6) return merged.slice(0,3) + '-' + merged.slice(3);
       if (merged.length > 3) return merged.slice(0,3) + '-' + merged.slice(3);
@@ -147,14 +146,47 @@
     return /^[A-HJ-NP-Z]{3}-[2-9]{3}$/.test((formatted||'').trim());
   }
 
-  function setLiveIndicator(text, show){
+  function setLiveIndicator(text, show, tone){
     if (!liveEl) return;
     liveEl.textContent = text || '';
     liveEl.style.display = show ? 'block' : 'none';
+    liveEl.dataset.tone = tone || 'live';
+  }
+
+  function flashIndicator(text, tone, ms) {
+    if (indicatorTimer) clearTimeout(indicatorTimer);
+    setLiveIndicator(text, true, tone || 'warn');
+    indicatorTimer = setTimeout(() => {
+      indicatorTimer = null;
+      if (session.role === 'idle') setLiveIndicator('', false);
+      else refreshRoleIndicator();
+    }, ms || 2500);
+  }
+
+  function refreshRoleIndicator() {
+    if (session.role === 'host') {
+      const labels = {
+        connecting: `Connecting host ${session.key}…`,
+        live: `LIVE (Host: ${session.key})`,
+        reconnecting: `Reconnecting host ${session.key}…`,
+        waiting: `LIVE (Host: ${session.key})`
+      };
+      setLiveIndicator(labels[session.connection] || labels.live, true, session.connection === 'live' ? 'live' : 'warn');
+      return;
+    }
+    if (session.role === 'viewer') {
+      const labels = {
+        connecting: `Joining ${session.key}…`,
+        waiting: `Waiting for host ${session.key}…`,
+        live: `LIVE (Viewing: ${session.key})`,
+        reconnecting: `Reconnecting to ${session.key}…`,
+        host_away: `Host disconnected, waiting…`
+      };
+      setLiveIndicator(labels[session.connection] || labels.live, true, session.connection === 'live' ? 'live' : 'warn');
+    }
   }
 
   function setButtonsForRole(role){
-    // Hide toolbar buttons when viewing; show otherwise (except language select)
     const hide = role === 'viewer';
     const idsToToggle = [
       'open-file-btn',
@@ -166,15 +198,13 @@
       const el = document.getElementById(id);
       if (el) el.style.display = hide ? 'none' : '';
     });
-    
-    // Handle language dropdown - show but disable for viewers
+
     const langSelect = document.getElementById('language-select');
     if (langSelect) {
-      langSelect.style.display = '';  // Always show
-      langSelect.disabled = hide;     // Disable for viewers
+      langSelect.style.display = '';
+      langSelect.disabled = hide;
     }
-    
-    // Set global role for app.js to check
+
     window.liveShareRole = role;
   }
 
@@ -198,8 +228,6 @@
     if (langSelect) langSelect.value = language;
   }
 
-  let pendingState = null;
-
   function applyEditorState(content, language){
     const ed = getEditor();
     if (!ed) {
@@ -207,7 +235,6 @@
       return false;
     }
     pendingState = null;
-    const utils = typeof LiveShareUtils !== 'undefined' ? LiveShareUtils : null;
     if (utils?.applySharedEditorState) {
       return utils.applySharedEditorState(ed, content, language, {
         setLanguage: setEditorLanguage,
@@ -226,14 +253,38 @@
     return true;
   }
 
+  function bindHostEditor(ed) {
+    unbindHostEditor();
+    if (!ed) return;
+    const markAndSend = () => {
+      markActivity();
+      scheduleSend();
+    };
+    hostDisposables = [
+      ed.onDidChangeModelContent(markAndSend),
+      ed.onDidChangeCursorSelection(markAndSend),
+      ed.onDidChangeModelLanguage(markAndSend)
+    ];
+  }
+
+  function unbindHostEditor() {
+    hostDisposables.forEach((d) => {
+      try { d?.dispose?.(); } catch {}
+    });
+    hostDisposables = [];
+  }
+
   window.liveShareFlushPending = function(){
-    if (!pendingState) return;
-    applyEditorState(pendingState.content, pendingState.language);
+    if (pendingState) applyEditorState(pendingState.content, pendingState.language);
+    if (session.role === 'host') {
+      const ed = getEditor();
+      if (ed && hostDisposables.length === 0) bindHostEditor(ed);
+      if (session.connection === 'live') scheduleSend();
+    }
   };
 
   function openShareModal(key, encryptionKey){
     shareKeyEl.textContent = key;
-    const utils = typeof LiveShareUtils !== 'undefined' ? LiveShareUtils : null;
     shareLinkEl.value = utils?.buildShareLink
       ? utils.buildShareLink(location.href, key)
       : `${location.origin}${location.pathname.replace(/\/[^\/]*$/, '/')}?share=${encodeURIComponent(key)}`;
@@ -265,6 +316,21 @@
     try { return (typeof editor !== 'undefined') ? editor : window.editor; } catch(_) { return window.editor; }
   }
 
+  function waitForEditor(timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const started = Date.now();
+      (function tick() {
+        const ed = getEditor();
+        if (ed) return resolve(ed);
+        if (Date.now() - started > timeoutMs) {
+          reject(new Error('Editor is still loading. Try Live Share again in a moment.'));
+          return;
+        }
+        setTimeout(tick, 50);
+      })();
+    });
+  }
+
   function disableEditing(disabled){
     const ed = getEditor();
     if (!ed) return;
@@ -288,153 +354,401 @@
     }, 30);
   }
 
+  function contentTooLarge(content) {
+    if (utils?.isContentTooLarge) return utils.isContentTooLarge(content, MAX_SHARE_BYTES);
+    return new TextEncoder().encode(String(content ?? '')).length > MAX_SHARE_BYTES;
+  }
+
+  function socketOpen(ws) {
+    if (utils?.isSocketOpen) return utils.isSocketOpen(ws);
+    return Boolean(ws && ws.readyState === 1);
+  }
+
+  function markActivity() {
+    lastActivityAt = Date.now();
+  }
+
+  function clearTimers() {
+    if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; }
+    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+    if (idleTimer) { clearInterval(idleTimer); idleTimer = null; }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (indicatorTimer) { clearTimeout(indicatorTimer); indicatorTimer = null; }
+  }
+
+  function sendJson(payload) {
+    if (!socketOpen(session.ws)) return false;
+    try {
+      session.ws.send(JSON.stringify(payload));
+      return true;
+    } catch (e) {
+      console.warn('Live share send failed', e);
+      return false;
+    }
+  }
+
+  function startHeartbeat() {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => {
+      if (session.role === 'idle' || session.intentionalClose) return;
+      if (session.role === 'host' && utils?.shouldStopForIdle?.(lastActivityAt, Date.now(), IDLE_STOP_MS)) return;
+      sendJson({ type: 'ping' });
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  function startIdleWatch() {
+    if (idleTimer) clearInterval(idleTimer);
+    idleTimer = setInterval(() => {
+      if (session.role !== 'host' || session.intentionalClose) return;
+      const idle = utils?.shouldStopForIdle
+        ? utils.shouldStopForIdle(lastActivityAt, Date.now(), IDLE_STOP_MS)
+        : (Date.now() - lastActivityAt >= IDLE_STOP_MS);
+      if (!idle) return;
+      stopLiveShare({ reason: 'idle' });
+    }, IDLE_CHECK_INTERVAL_MS);
+  }
+
   async function sendStatePayload(payload) {
-    if (!session.ws || !session.encryptionKey) return;
+    if (!session.encryptionKey) return false;
+    if (!socketOpen(session.ws)) return false;
     try {
       const plain = JSON.stringify(payload);
       const cipher = await encrypt(plain, session.encryptionKey);
-      session.ws.send(JSON.stringify({ type: 'state', content: cipher, encrypted: true }));
-    } catch (e) { console.warn('Encryption failed', e); }
-  }
-
-  function connectHost(key, hostToken){
-    const url = api.wsUrl(key, 'host', hostToken);
-    session.ws = new SafeWebSocket(url);
-    session.ws.onopen = () => {
-      setLiveIndicator(`LIVE (Host: ${key})`, true);
-      setButtonsForRole('host');
-      // Send initial state immediately so viewers joining get current content and language
-      const ed = getEditor();
-      if (ed) {
-        const content = ed.getValue();
-        const selection = ed.getSelection();
-        const language = ed.getModel().getLanguageId();
-        version += 1;
-        const payload = { type: 'state', content, selection: selection ? { start: selection.startColumn, end: selection.endColumn } : { start: 0, end: 0 }, language, version };
-        sendStatePayload(payload);
-      }
-    };
-    session.ws.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.type === 'error') {
-        console.warn('host error', msg.reason);
-      }
-    };
-    session.ws.onclose = () => {
-      setLiveIndicator('', false);
-    };
-  }
-
-  async function applyStateMessage(msg) {
-    if (!session.encryptionKey) return;
-    let content, selection, language, ver;
-    try {
-      const decrypted = JSON.parse(await decrypt(msg.content, session.encryptionKey));
-      content = decrypted.content;
-      selection = decrypted.selection;
-      language = decrypted.language;
-      ver = decrypted.version;
+      if (!socketOpen(session.ws)) return false;
+      session.ws.send(JSON.stringify({ type: 'state', content: cipher, encrypted: true, version: payload.version }));
+      return true;
     } catch (e) {
-      console.warn('Decryption failed', e);
-      return;
+      console.warn('Live share encrypt/send failed', e);
+      flashIndicator('Live Share could not send the latest edits', 'error', 3500);
+      return false;
     }
-    applyEditorState(content, language);
-    version = ver || version + 1;
   }
 
-  function connectViewer(key){
-    const url = api.wsUrl(key, 'viewer');
-    session.ws = new SafeWebSocket(url);
-    session.ws.onopen = () => {
-      setLiveIndicator(`LIVE (Viewing: ${key})`, true);
-      disableEditing(true);
-      setButtonsForRole('viewer');
-      forceLayoutAndScrollTop();
-      focusEditorSoon();
+  async function sendCurrentState() {
+    const ed = getEditor();
+    if (!session.ws || session.role !== 'host' || !ed) return false;
+    const content = ed.getValue();
+    if (contentTooLarge(content)) {
+      flashIndicator('Live Share is limited to 64 KB', 'error', 4000);
+      return false;
+    }
+    const selection = ed.getSelection();
+    const language = ed.getModel().getLanguageId();
+    version += 1;
+    const payload = {
+      type: 'state',
+      content,
+      selection: selection ? { start: selection.startColumn, end: selection.endColumn } : { start: 0, end: 0 },
+      language,
+      version
     };
-    session.ws.onmessage = async (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.type === 'state') {
-        await applyStateMessage(msg);
-      }
-      if (msg.type === 'ended') {
-        setLiveIndicator('Session ended', true);
-        setTimeout(() => setLiveIndicator('', false), 2000);
-        disableEditing(false);
-        if (session.ws) try { session.ws.close(); } catch {}
-        session = { key: null, hostToken: null, role: 'idle', ws: null, encryptionKey: null };
-        setButtonsForRole('idle');
-        forceLayoutAndScrollTop();
-        focusEditorSoon();
-      }
-    };
-    session.ws.onclose = () => {};
+    return sendStatePayload(payload);
+  }
+
+  function flushSend() {
+    sendChain = sendChain.then(() => sendCurrentState(), () => sendCurrentState());
+    return sendChain;
   }
 
   function scheduleSend(){
     if (sendTimer) return;
     sendTimer = setTimeout(() => {
       sendTimer = null;
-      const ed = getEditor();
-      if (!session.ws || session.role !== 'host' || !ed) return;
-      const content = ed.getValue();
-      const selection = ed.getSelection();
-      const language = ed.getModel().getLanguageId();
-      version += 1;
-      const payload = { type: 'state', content, selection: selection ? { start: selection.startColumn, end: selection.endColumn } : { start: 0, end: 0 }, language, version };
-      sendStatePayload(payload);
+      flushSend();
     }, 60);
   }
 
-  // Expose scheduleSend globally for app.js
   window.liveShareScheduleSend = scheduleSend;
 
-  function startLiveShare(){
-    if (session.role === 'viewer') { alert('Viewers cannot start a new live share.'); return; }
-    api.start(/* optional turnstile token */).then(({ key, hostToken, viewerUrl }) => {
-      const encKey = generateEncryptionKey();
-      session = { key, hostToken, role: 'host', ws: null, encryptionKey: encKey };
-      openShareModal(key, encKey);
-      connectHost(key, hostToken);
-      const ed = getEditor();
-      if (ed) {
-        ed.onDidChangeModelContent(() => scheduleSend());
-        ed.onDidChangeCursorSelection(() => scheduleSend());
-        ed.onDidChangeModelLanguage(() => scheduleSend());
-      }
-      setButtonsForRole('host');
-      forceLayoutAndScrollTop();
-      focusEditorSoon();
-    }).catch((e) => alert(e.message || 'Failed to start live share'));
+  function parseMessage(raw) {
+    try {
+      return JSON.parse(raw);
+    } catch (e) {
+      console.warn('Live share ignored a malformed message', e);
+      return null;
+    }
   }
 
-  function stopLiveShare(){
-    if (!session.key || session.role !== 'host') return;
-    api.stop(session.key, session.hostToken).finally(() => {
-      if (session.ws) try { session.ws.close(); } catch {}
-      session = { key: null, hostToken: null, role: 'idle', ws: null, encryptionKey: null };
-      setLiveIndicator('', false);
-      setButtonsForRole('idle');
+  function closeSocketQuietly() {
+    if (!session.ws) return;
+    try { session.ws.onopen = null; session.ws.onmessage = null; session.ws.onclose = null; session.ws.onerror = null; } catch {}
+    try { session.ws.close(); } catch {}
+    session.ws = null;
+  }
+
+  function scheduleReconnect() {
+    if (session.intentionalClose || session.role === 'idle') return;
+    if (reconnectTimer) return;
+    if (!reconnectStartedAt) reconnectStartedAt = Date.now();
+    if (Date.now() - reconnectStartedAt > RECONNECT_GIVE_UP_MS) {
+      failSession('Live Share disconnected. Start or join again.');
+      return;
+    }
+    session.connection = 'reconnecting';
+    refreshRoleIndicator();
+    const delay = utils?.nextReconnectDelay
+      ? utils.nextReconnectDelay(reconnectAttempt)
+      : Math.min(15000, 1000 * (2 ** reconnectAttempt));
+    reconnectAttempt += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (session.intentionalClose || session.role === 'idle') return;
+      if (session.role === 'host') connectHost(session.key, session.hostToken, { reconnect: true });
+      else if (session.role === 'viewer') connectViewer(session.key, { reconnect: true });
+    }, delay);
+  }
+
+  function onSocketOpen() {
+    reconnectAttempt = 0;
+    reconnectStartedAt = 0;
+    startHeartbeat();
+    sendJson({ type: 'ping' });
+  }
+
+  function connectHost(key, hostToken, opts){
+    const reconnect = Boolean(opts?.reconnect);
+    closeSocketQuietly();
+    const url = api.wsUrl(key, 'host', hostToken);
+    session.ws = new SafeWebSocket(url);
+    session.connection = reconnect ? 'reconnecting' : 'connecting';
+    refreshRoleIndicator();
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve();
+      };
+
+      session.ws.onopen = async () => {
+        onSocketOpen();
+        session.connection = 'live';
+        setButtonsForRole('host');
+        refreshRoleIndicator();
+        const sent = await flushSend();
+        if (!reconnect && !sent) {
+          finish(new Error('Live Share could not publish the current editor state'));
+          return;
+        }
+        finish();
+      };
+      session.ws.onmessage = (ev) => {
+        const msg = parseMessage(ev.data);
+        if (!msg) return;
+        if (msg.type === 'pong') return;
+        if (msg.type === 'error') {
+          console.warn('host error', msg.reason);
+          failSession(msg.reason === 'unauthorized' ? 'Live Share host authorization failed' : `Live Share error: ${msg.reason || 'unknown'}`);
+        }
+        if (msg.type === 'ended') {
+          endSessionFromRemote(msg.reason === 'idle' ? 'Session ended' : 'Session ended');
+        }
+      };
+      session.ws.onerror = () => {
+        if (!settled && !reconnect) finish(new Error('Live Share connection failed'));
+      };
+      session.ws.onclose = () => {
+        session.ws = null;
+        if (session.intentionalClose || session.role !== 'host') return;
+        if (!settled && !reconnect) {
+          finish(new Error('Live Share connection closed before it became ready'));
+          return;
+        }
+        scheduleReconnect();
+      };
+    });
+  }
+
+  async function applyStateMessage(msg) {
+    if (!session.encryptionKey) return false;
+    if (!msg?.content) {
+      session.connection = session.connection === 'live' ? 'live' : 'waiting';
+      refreshRoleIndicator();
+      return false;
+    }
+    let content, language, ver;
+    try {
+      const decrypted = JSON.parse(await decrypt(msg.content, session.encryptionKey));
+      content = decrypted.content;
+      language = decrypted.language;
+      ver = decrypted.version || msg.version;
+    } catch (e) {
+      console.warn('Decryption failed', e);
+      if (session.connection !== 'live') {
+        failSession('Invalid encryption key or corrupted data.');
+      } else {
+        flashIndicator('Could not decrypt a Live Share update', 'error', 3000);
+      }
+      return false;
+    }
+    if (utils?.shouldApplyRemoteVersion && !utils.shouldApplyRemoteVersion(appliedVersion, ver)) {
+      return false;
+    }
+    applyEditorState(content, language);
+    appliedVersion = Number(ver) || (appliedVersion + 1);
+    version = appliedVersion;
+    session.connection = 'live';
+    refreshRoleIndicator();
+    return true;
+  }
+
+  function connectViewer(key, opts){
+    const reconnect = Boolean(opts?.reconnect);
+    closeSocketQuietly();
+    const url = api.wsUrl(key, 'viewer');
+    session.ws = new SafeWebSocket(url);
+    session.connection = reconnect ? 'reconnecting' : (session.connection === 'live' ? 'live' : 'connecting');
+    refreshRoleIndicator();
+
+    session.ws.onopen = () => {
+      onSocketOpen();
+      disableEditing(true);
+      setButtonsForRole('viewer');
+      if (session.connection !== 'live') {
+        session.connection = 'waiting';
+      }
+      refreshRoleIndicator();
       forceLayoutAndScrollTop();
       focusEditorSoon();
+    };
+    session.ws.onmessage = async (ev) => {
+      const msg = parseMessage(ev.data);
+      if (!msg) return;
+      if (msg.type === 'pong') return;
+      if (msg.type === 'state') {
+        await applyStateMessage(msg);
+      }
+      if (msg.type === 'host_away') {
+        session.connection = 'host_away';
+        refreshRoleIndicator();
+      }
+      if (msg.type === 'host_back') {
+        session.connection = appliedVersion ? 'live' : 'waiting';
+        refreshRoleIndicator();
+      }
+      if (msg.type === 'error') {
+        failSession(msg.reason === 'room_full' ? 'This Live Share session is full' : `Live Share error: ${msg.reason || 'unknown'}`);
+      }
+      if (msg.type === 'ended') {
+        endSessionFromRemote(msg.reason === 'expired' ? 'Session expired' : 'Session ended');
+      }
+    };
+    session.ws.onerror = () => {
+      console.warn('Live share viewer socket error');
+    };
+    session.ws.onclose = () => {
+      session.ws = null;
+      if (session.intentionalClose || session.role !== 'viewer') return;
+      scheduleReconnect();
+    };
+  }
+
+  function resetToIdle() {
+    clearTimers();
+    unbindHostEditor();
+    closeSocketQuietly();
+    session = emptySession();
+    version = 0;
+    appliedVersion = 0;
+    reconnectAttempt = 0;
+    reconnectStartedAt = 0;
+    sendChain = Promise.resolve(false);
+    setLiveIndicator('', false);
+    setButtonsForRole('idle');
+    disableEditing(false);
+    forceLayoutAndScrollTop();
+    focusEditorSoon();
+  }
+
+  function failSession(message) {
+    session.intentionalClose = true;
+    const key = session.key;
+    const hostToken = session.hostToken;
+    const role = session.role;
+    resetToIdle();
+    if (role === 'host' && key && hostToken) {
+      api.stop(key, hostToken).catch(() => {});
+    }
+    alert(message);
+  }
+
+  function endSessionFromRemote(label) {
+    session.intentionalClose = true;
+    resetToIdle();
+    flashIndicator(label || 'Session ended', 'warn', 2000);
+  }
+
+  async function startLiveShare(){
+    if (starting) return;
+    if (session.role === 'viewer') { alert('Viewers cannot start a new live share.'); return; }
+    if (session.role === 'host') { openShareModal(session.key, session.encryptionKey); return; }
+    starting = true;
+    setLiveIndicator('Starting Live Share…', true, 'warn');
+    try {
+      const ed = await waitForEditor(EDITOR_WAIT_MS);
+      if (contentTooLarge(ed.getValue())) {
+        throw new Error('Live Share is limited to 64 KB of editor content.');
+      }
+      const { key, hostToken } = await api.start();
+      const encKey = generateEncryptionKey();
+      session = { key, hostToken, role: 'host', ws: null, encryptionKey: encKey, intentionalClose: false, connection: 'connecting' };
+      version = 0;
+      appliedVersion = 0;
+      markActivity();
+      bindHostEditor(ed);
+      setButtonsForRole('host');
+      await connectHost(key, hostToken);
+      startIdleWatch();
+      openShareModal(key, encKey);
+      forceLayoutAndScrollTop();
+      focusEditorSoon();
+    } catch (e) {
+      const key = session.key;
+      const hostToken = session.hostToken;
+      session.intentionalClose = true;
+      resetToIdle();
+      if (key && hostToken) api.stop(key, hostToken).catch(() => {});
+      alert(e.message || 'Failed to start live share');
+    } finally {
+      starting = false;
+    }
+  }
+
+  function stopLiveShare(opts){
+    if (!session.key || session.role !== 'host') return;
+    const reason = opts?.reason;
+    const key = session.key;
+    const hostToken = session.hostToken;
+    session.intentionalClose = true;
+    api.stop(key, hostToken).finally(() => {
+      resetToIdle();
+      if (reason === 'idle') {
+        flashIndicator('Live Share stopped after 15 minutes of inactivity', 'warn', 4000);
+      }
     });
   }
 
   async function applySnapshot(snap) {
     if (!session.encryptionKey || !snap.content) return false;
-    let content, language;
+    let content, language, ver;
     try {
       const decrypted = JSON.parse(await decrypt(String(snap.content), session.encryptionKey));
       content = decrypted.content;
       language = decrypted.language;
+      ver = decrypted.version || snap.version;
     } catch (e) {
       alert('Invalid encryption key or corrupted data.');
-      session = { key: null, hostToken: null, role: 'idle', ws: null, encryptionKey: null };
-      setButtonsForRole('idle');
+      session.intentionalClose = true;
+      resetToIdle();
       return false;
     }
     if (typeof content !== 'string') return false;
     applyEditorState(content, language);
+    appliedVersion = Number(ver) || 1;
+    version = appliedVersion;
+    session.connection = 'live';
     return true;
   }
 
@@ -446,21 +760,30 @@
       alert('Please enter a valid encryption key in format 123-456.');
       return;
     }
-    session = { key: formatted, hostToken: null, role: 'viewer', ws: null, encryptionKey: encKey };
+    session = { key: formatted, hostToken: null, role: 'viewer', ws: null, encryptionKey: encKey, intentionalClose: false, connection: 'connecting' };
+    appliedVersion = 0;
     setButtonsForRole('viewer');
+    refreshRoleIndicator();
     api.snapshot(formatted).then(async (snap) => {
-      if (!snap.active) {
+      const joinable = utils?.canJoinSnapshot ? utils.canJoinSnapshot(snap) : Boolean(snap?.active);
+      if (!joinable) {
         alert('Session not active');
-        session = { key: null, hostToken: null, role: 'idle', ws: null, encryptionKey: null };
-        setButtonsForRole('idle');
+        session.intentionalClose = true;
+        resetToIdle();
         return;
       }
-      const ok = await applySnapshot(snap);
-      if (ok) connectViewer(formatted);
-    }).catch(() => {
-      alert('Failed to join session');
-      session = { key: null, hostToken: null, role: 'idle', ws: null, encryptionKey: null };
-      setButtonsForRole('idle');
+      if (snap.content) {
+        const ok = await applySnapshot(snap);
+        if (!ok) return;
+      } else {
+        session.connection = 'waiting';
+        refreshRoleIndicator();
+      }
+      connectViewer(formatted);
+    }).catch((e) => {
+      alert(e.message || 'Failed to join session');
+      session.intentionalClose = true;
+      resetToIdle();
     });
   }
 
@@ -517,7 +840,6 @@
     liveMenuEl = null;
   }
 
-  // Wire UI
   function toggleLiveMenu(e){
     if (e) e.stopPropagation();
     if (liveMenuEl) closeLiveMenu(); else openLiveMenu();
@@ -527,14 +849,12 @@
     liveMenuBtn.addEventListener('touchend', (e) => { e.preventDefault(); toggleLiveMenu(e); }, { passive: false });
     liveMenuBtn.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') toggleLiveMenu(e); });
   }
-  // Fallback for legacy buttons if present (cached HTML)
   const legacyStartBtn = document.getElementById('start-share-btn');
   const legacyJoinBtn = document.getElementById('join-share-btn');
   const legacyStopBtn = document.getElementById('stop-share-btn');
   if (legacyStartBtn) legacyStartBtn.addEventListener('click', () => { openLiveMenu(); });
   if (legacyJoinBtn) legacyJoinBtn.addEventListener('click', () => { openLiveMenu(); });
   if (legacyStopBtn) legacyStopBtn.addEventListener('click', () => { stopLiveShare(); });
-  // Copy session key button
   const copyKeyBtn = document.getElementById('copy-key-btn');
   if (copyKeyBtn) copyKeyBtn.addEventListener('click', () => {
     const key = shareKeyEl.textContent;
@@ -546,7 +866,6 @@
     }
   });
 
-  // Copy link button (now icon button)
   if (copyLinkBtn) copyLinkBtn.addEventListener('click', () => {
     navigator.clipboard.writeText(shareLinkEl.value).then(() => {
       copyLinkBtn.innerHTML = '<i class="fas fa-check"></i>';
@@ -554,7 +873,6 @@
     });
   });
 
-  // Copy encryption key button (now icon button)
   const copyEncKeyBtn = document.getElementById('copy-encryption-key-btn');
   if (copyEncKeyBtn) copyEncKeyBtn.addEventListener('click', () => {
     const encKey = document.getElementById('share-encryption-key')?.textContent;
@@ -604,9 +922,7 @@
     }
   });
 
-  // Auto-join if URL has ?share=KEY — always show join modal so user can enter encryption key
   const urlParams = new URLSearchParams(location.search);
-  const utils = typeof LiveShareUtils !== 'undefined' ? LiveShareUtils : null;
   const cleanedPath = utils?.stripLegacyShareQuery?.(location.href);
   if (cleanedPath) {
     try { history.replaceState(null, '', cleanedPath); } catch {}
@@ -616,4 +932,4 @@
   if (validateKey(normalizedInitial)) {
     openJoinModal({ key: normalizedInitial });
   }
-})(); 
+})();

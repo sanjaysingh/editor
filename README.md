@@ -50,6 +50,9 @@ A lightweight, browser-based code editor that works completely offline — with 
 - Host's content, cursor position, and language selection are broadcast live to all viewers via WebSockets
 - Viewers automatically receive language changes from the host (language dropdown is disabled for viewers)
 - Host can stop the session at any time (viewers see "Session ended")
+- Shared editor content is limited to 64 KB
+- The host session stops automatically after 15 minutes with no editor activity
+- While a session is active, clients send a heartbeat every 30 seconds and reconnect if the socket drops
 
 ### How it works
 ```mermaid
@@ -86,7 +89,7 @@ DO-->>Viewer: ended
 ```
 
 ### UI Quickstart
-- Start: click the signal icon to start Live Share; copy the session URL and encryption key from the dialog
+- Start: click the signal icon to start Live Share; the dialog appears after the host connection is ready, then copy the session URL and encryption key
 - Join: click the link or use the link icon, enter the session key (format `ABC-234`) and encryption key (format `123-456`)
 - Stop: host clicks the stop icon
 
@@ -152,6 +155,8 @@ wrangler deploy
 - CORS and WebSocket Origin are enforced via `ALLOWED_ORIGINS`
 - Optional Turnstile validation can be enabled with `TURNSTILE_SECRET_KEY`
 - Sessions are time-bound via `ROOM_TTL_SECONDS`; `MAX_VIEWERS` limits viewers per room
+- `CREATE_LIMIT_PER_HOUR` caps how many sessions one IP can start each hour
+- If the host disconnects, viewers wait briefly for a reconnect before the room ends
 - The editor intentionally blocks network APIs by default; the Live Share script restores `fetch`/`WebSocket` safely for its own use
 
 ---

@@ -149,5 +149,21 @@ describe('Live Share Crypto', () => {
       const decrypted = await decrypt(cipher, passphrase);
       expect(decrypted).toBe(plaintext);
     });
+
+    it('round-trips a 64 KB payload without call-stack overflow', async () => {
+      const passphrase = '123-456';
+      const plaintext = 'x'.repeat(64 * 1024);
+      const cipher = await encrypt(plaintext, passphrase);
+      const decrypted = await decrypt(cipher, passphrase);
+      expect(decrypted).toBe(plaintext);
+    });
+
+    it('round-trips payloads larger than the old spread-based encoder limit', async () => {
+      const passphrase = '123-456';
+      const plaintext = 'y'.repeat(200000);
+      const cipher = await encrypt(plaintext, passphrase);
+      const decrypted = await decrypt(cipher, passphrase);
+      expect(decrypted).toBe(plaintext);
+    });
   });
 });

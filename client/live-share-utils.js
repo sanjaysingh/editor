@@ -1,7 +1,16 @@
 /**
- * Testable Live Share helpers: share URLs and applying remote editor state.
+ * Testable Live Share helpers: share URLs, size limits, reconnect, and applying remote editor state.
  */
 (function (root) {
+  const MAX_SHARE_BYTES = 64 * 1024;
+  const HEARTBEAT_INTERVAL_MS = 30 * 1000;
+  const IDLE_STOP_MS = 15 * 60 * 1000;
+  const IDLE_CHECK_INTERVAL_MS = 15 * 1000;
+  const RECONNECT_BASE_MS = 1000;
+  const RECONNECT_MAX_MS = 15000;
+  const RECONNECT_GIVE_UP_MS = 60 * 1000;
+  const EDITOR_WAIT_MS = 15000;
+
   function buildShareLink(href, key) {
     const currentUrl = new URL(href);
     const basePath = currentUrl.pathname.replace(/\/[^\/]*$/, '/');
@@ -34,7 +43,58 @@
     return true;
   }
 
-  const api = { buildShareLink, stripLegacyShareQuery, applySharedEditorState };
+  function utf8ByteLength(text) {
+    return new TextEncoder().encode(String(text ?? '')).length;
+  }
+
+  function isContentTooLarge(text, maxBytes = MAX_SHARE_BYTES) {
+    return utf8ByteLength(text) > maxBytes;
+  }
+
+  function canJoinSnapshot(snap) {
+    return Boolean(snap && snap.active);
+  }
+
+  function shouldApplyRemoteVersion(currentVersion, incomingVersion) {
+    const incoming = Number(incomingVersion);
+    if (!Number.isFinite(incoming) || incoming <= 0) return true;
+    return incoming > Number(currentVersion || 0);
+  }
+
+  function nextReconnectDelay(attempt, random = Math.random) {
+    const exp = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * (2 ** Math.max(0, attempt)));
+    const jitter = Math.floor(random() * 250);
+    return Math.min(RECONNECT_MAX_MS, exp + jitter);
+  }
+
+  function shouldStopForIdle(lastActivityAt, now = Date.now(), idleMs = IDLE_STOP_MS) {
+    return Number(now) - Number(lastActivityAt || 0) >= idleMs;
+  }
+
+  function isSocketOpen(ws) {
+    return Boolean(ws && ws.readyState === 1);
+  }
+
+  const api = {
+    MAX_SHARE_BYTES,
+    HEARTBEAT_INTERVAL_MS,
+    IDLE_STOP_MS,
+    IDLE_CHECK_INTERVAL_MS,
+    RECONNECT_BASE_MS,
+    RECONNECT_MAX_MS,
+    RECONNECT_GIVE_UP_MS,
+    EDITOR_WAIT_MS,
+    buildShareLink,
+    stripLegacyShareQuery,
+    applySharedEditorState,
+    utf8ByteLength,
+    isContentTooLarge,
+    canJoinSnapshot,
+    shouldApplyRemoteVersion,
+    nextReconnectDelay,
+    shouldStopForIdle,
+    isSocketOpen
+  };
   root.LiveShareUtils = api;
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
