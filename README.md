@@ -44,8 +44,10 @@ A lightweight, browser-based code editor that works completely offline — with 
 ## Live Share
 
 ### Overview
-- Host starts a session to generate a short key like `ABC-234`, an encryption key like `123-456`, and a sharable URL
-- Viewers join with the session key and encryption key (or open the URL and enter the encryption key); their editor becomes read-only
+- Host starts a session to generate a short key like `ABC-234`, an encryption key like `123-456`, a join link, and a QR code
+- The join link looks like `?s=ABC-234#k=123-456`. The encryption key stays in the hash so it is not sent to the server
+- Viewers can scan the QR code or open the join link to enter automatically; they can also type the two keys
+- Viewers join with the session key and encryption key; their editor becomes read-only
 - All editor content is encrypted end-to-end before leaving the browser; the server only relays ciphertext
 - Host's content, cursor position, and language selection are broadcast live to all viewers via WebSockets
 - Viewers automatically receive language changes from the host (language dropdown is disabled for viewers)
@@ -89,8 +91,8 @@ DO-->>Viewer: ended
 ```
 
 ### UI Quickstart
-- Start: click the signal icon to start Live Share; the dialog appears after the host connection is ready, then copy the session URL and encryption key
-- Join: click the link or use the link icon, enter the session key (format `ABC-234`) and encryption key (format `123-456`)
+- Start: click the signal icon to start Live Share; the dialog appears after the host connection is ready, then copy the join link or show the QR code
+- Join: scan the QR code, open the join link, or enter the session key (format `ABC-234`) and encryption key (format `123-456`)
 - Stop: host clicks the stop icon
 
 ---

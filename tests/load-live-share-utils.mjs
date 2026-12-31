@@ -6,6 +6,8 @@ export const {
   HEARTBEAT_INTERVAL_MS,
   IDLE_STOP_MS,
   buildShareLink,
+  parseShareJoin,
+  canonicalizeShareLocation,
   stripLegacyShareQuery,
   applySharedEditorState,
   utf8ByteLength,

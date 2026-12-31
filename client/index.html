@@ -65,19 +65,23 @@
     <div id="share-modal" class="modal" style="display:none">
       <div class="modal-content">
         <h3>Live Share Started</h3>
+        <div class="share-qr-wrap">
+          <div id="share-qr" class="share-qr" aria-label="Join QR code"></div>
+          <p class="share-qr-hint">Scan to join from a phone</p>
+        </div>
         <div class="share-info-rows">
+          <div class="share-info-row">
+            <label>Join Link</label>
+            <div class="share-info-value">
+              <input id="share-link" readonly>
+              <button id="copy-link-btn" class="icon-btn" title="Copy Join Link"><i class="fas fa-copy"></i></button>
+            </div>
+          </div>
           <div class="share-info-row">
             <label>Session Key</label>
             <div class="share-info-value">
               <span id="share-key"></span>
               <button id="copy-key-btn" class="icon-btn" title="Copy Session Key"><i class="fas fa-copy"></i></button>
-            </div>
-          </div>
-          <div class="share-info-row">
-            <label>Session URL</label>
-            <div class="share-info-value">
-              <input id="share-link" readonly>
-              <button id="copy-link-btn" class="icon-btn" title="Copy Session URL"><i class="fas fa-copy"></i></button>
             </div>
           </div>
           <div id="share-encryption-row" class="share-info-row">
@@ -123,6 +127,7 @@
     <script src="app.js?v=__CACHE_VERSION__"></script>
     <script src="crypto-utils.js?v=__CACHE_VERSION__"></script>
     <script src="live-share-utils.js?v=__CACHE_VERSION__"></script>
+    <script src="qrcode.js?v=__CACHE_VERSION__"></script>
     <script src="live-share.js?v=__CACHE_VERSION__"></script>
 </body>
 

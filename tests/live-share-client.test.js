@@ -7,6 +7,8 @@ import {
   HEARTBEAT_INTERVAL_MS,
   IDLE_STOP_MS,
   buildShareLink,
+  parseShareJoin,
+  canonicalizeShareLocation,
   stripLegacyShareQuery,
   applySharedEditorState,
   utf8ByteLength,
@@ -36,30 +38,56 @@ function mockEditor({ value = '', language = 'plaintext' } = {}) {
 }
 
 describe('buildShareLink', () => {
-  it('builds a share URL without the legacy e=1 flag', () => {
-    expect(buildShareLink('https://editor.sanjaysingh.net/', 'ABC-234'))
-      .toBe('https://editor.sanjaysingh.net/?share=ABC-234');
-    expect(buildShareLink('https://example.test/app/index.html', 'XYZ-789'))
-      .toBe('https://example.test/app/?share=XYZ-789');
+  it('builds a short join URL with s and the encryption key in the hash', () => {
+    expect(buildShareLink('https://editor.sanjaysingh.net/', 'ABC-234', '123-456'))
+      .toBe('https://editor.sanjaysingh.net/?s=ABC-234#k=123-456');
+    expect(buildShareLink('https://example.test/app/index.html', 'XYZ-789', '000-111'))
+      .toBe('https://example.test/app/?s=XYZ-789#k=000-111');
     expect(buildShareLink('http://localhost:8080/index.html?foo=1', 'ABC-234'))
-      .toBe('http://localhost:8080/?share=ABC-234');
+      .toBe('http://localhost:8080/?s=ABC-234');
   });
 
-  it('does not append e=1 for any share link', () => {
-    const link = buildShareLink('https://editor.sanjaysingh.net/', 'ABC-234');
+  it('does not put the encryption key in the query string', () => {
+    const link = buildShareLink('https://editor.sanjaysingh.net/', 'ABC-234', '123-456');
+    expect(link).toContain('?s=ABC-234');
+    expect(link).toContain('#k=123-456');
+    expect(link).not.toContain('share=');
+    expect(link).not.toMatch(/[?&]k=/);
     expect(link).not.toContain('e=1');
-    expect(link).not.toMatch(/[?&]e=/);
+  });
+});
+
+describe('parseShareJoin', () => {
+  it('reads the short s parameter and hash encryption key', () => {
+    expect(parseShareJoin('https://editor.sanjaysingh.net/?s=ABC-234#k=123-456'))
+      .toEqual({ key: 'ABC-234', encryptionKey: '123-456' });
+  });
+
+  it('still accepts legacy share links', () => {
+    expect(parseShareJoin('https://editor.sanjaysingh.net/?share=ABC-234'))
+      .toEqual({ key: 'ABC-234', encryptionKey: '' });
+  });
+});
+
+describe('canonicalizeShareLocation', () => {
+  it('rewrites legacy share and e params to s and keeps the hash', () => {
+    expect(canonicalizeShareLocation('https://editor.sanjaysingh.net/?share=ABC-234&e=1#k=123-456'))
+      .toBe('/?s=ABC-234#k=123-456');
+  });
+
+  it('returns null when the location is already canonical', () => {
+    expect(canonicalizeShareLocation('https://editor.sanjaysingh.net/?s=ABC-234#k=123-456')).toBeNull();
   });
 });
 
 describe('stripLegacyShareQuery', () => {
-  it('removes e=1 and leaves the share key', () => {
+  it('removes e=1 and rewrites the share key to s', () => {
     expect(stripLegacyShareQuery('https://editor.sanjaysingh.net/?share=ABC-234&e=1'))
-      .toBe('/?share=ABC-234');
+      .toBe('/?s=ABC-234');
   });
 
-  it('returns null when there is no legacy e param', () => {
-    expect(stripLegacyShareQuery('https://editor.sanjaysingh.net/?share=ABC-234')).toBeNull();
+  it('returns null when there is no legacy share or e param', () => {
+    expect(stripLegacyShareQuery('https://editor.sanjaysingh.net/?s=ABC-234')).toBeNull();
   });
 });
 
@@ -114,6 +142,13 @@ describe('live-share.js integration', () => {
     expect(liveShareSrc).toContain('typeof LiveShareUtils');
     expect(liveShareSrc).toContain('buildShareLink');
     expect(liveShareSrc).not.toMatch(/&e=1/);
+  });
+
+  it('auto-joins when the link includes both keys and renders a QR code', () => {
+    expect(liveShareSrc).toContain('parseShareJoin');
+    expect(liveShareSrc).toContain('fromLink: true');
+    expect(liveShareSrc).toContain('renderShareQr');
+    expect(liveShareSrc).toContain('qrFactory(0, \'M\')');
   });
 
   it('applies shared state through LiveShareUtils and refreshes preview', () => {

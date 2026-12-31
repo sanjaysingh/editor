@@ -124,7 +124,8 @@
       ws: null,
       encryptionKey: null,
       intentionalClose: false,
-      connection: 'idle'
+      connection: 'idle',
+      fromLink: false
     };
   }
 
@@ -283,13 +284,30 @@
     }
   };
 
+  function renderShareQr(url) {
+    const host = document.getElementById('share-qr');
+    if (!host) return;
+    host.innerHTML = '';
+    const qrFactory = typeof qrcode === 'function' ? qrcode : globalThis.qrcode;
+    if (typeof qrFactory !== 'function' || !url) return;
+    try {
+      const qr = qrFactory(0, 'M');
+      qr.addData(url);
+      qr.make();
+      host.innerHTML = qr.createSvgTag(4, 2);
+    } catch (e) {
+      console.warn('Live share QR render failed', e);
+    }
+  }
+
   function openShareModal(key, encryptionKey){
     shareKeyEl.textContent = key;
     shareLinkEl.value = utils?.buildShareLink
-      ? utils.buildShareLink(location.href, key)
-      : `${location.origin}${location.pathname.replace(/\/[^\/]*$/, '/')}?share=${encodeURIComponent(key)}`;
+      ? utils.buildShareLink(location.href, key, encryptionKey)
+      : `${location.origin}${location.pathname.replace(/\/[^\/]*$/, '/')}?s=${encodeURIComponent(key)}${encryptionKey ? `#k=${encodeURIComponent(encryptionKey)}` : ''}`;
     const encKeyEl = document.getElementById('share-encryption-key');
     if (encKeyEl) encKeyEl.textContent = encryptionKey || '';
+    renderShareQr(shareLinkEl.value);
     shareModal.style.display = 'flex';
     document.body.style.overflow = 'hidden';
   }
@@ -303,8 +321,8 @@
     document.body.style.overflow = 'hidden';
     joinKeyInput.value = preset?.key ?? '';
     const encInput = document.getElementById('join-encryption-key-input');
-    if (encInput) encInput.value = '';
-    setTimeout(() => joinKeyInput?.focus(), 0);
+    if (encInput) encInput.value = preset?.encryptionKey ?? '';
+    setTimeout(() => (preset?.key ? encInput : joinKeyInput)?.focus(), 0);
   }
   function closeJoinModal(){
     joinModal.style.display = 'none';
@@ -667,11 +685,16 @@
     const key = session.key;
     const hostToken = session.hostToken;
     const role = session.role;
+    const fromLink = session.fromLink;
+    const encKey = session.encryptionKey;
     resetToIdle();
     if (role === 'host' && key && hostToken) {
       api.stop(key, hostToken).catch(() => {});
     }
     alert(message);
+    if (fromLink && role === 'viewer') {
+      openJoinModal({ key, encryptionKey: encKey });
+    }
   }
 
   function endSessionFromRemote(label) {
@@ -739,9 +762,13 @@
       language = decrypted.language;
       ver = decrypted.version || snap.version;
     } catch (e) {
-      alert('Invalid encryption key or corrupted data.');
+      const fromLink = session.fromLink;
+      const key = session.key;
+      const encKey = session.encryptionKey;
       session.intentionalClose = true;
       resetToIdle();
+      alert('Invalid encryption key or corrupted data.');
+      if (fromLink) openJoinModal({ key, encryptionKey: encKey });
       return false;
     }
     if (typeof content !== 'string') return false;
@@ -752,24 +779,26 @@
     return true;
   }
 
-  function joinByKey(key, encryptionKey){
+  function joinByKey(key, encryptionKey, opts){
     const formatted = normalizeKey(key);
+    const fromLink = Boolean(opts?.fromLink);
     if (!validateKey(formatted)) { alert('Invalid key. Use format ABC234 or ABC-234'); return; }
     const encKey = normalizeEncryptionKey(encryptionKey);
     if (!validateEncryptionKey(encKey)) {
       alert('Please enter a valid encryption key in format 123-456.');
       return;
     }
-    session = { key: formatted, hostToken: null, role: 'viewer', ws: null, encryptionKey: encKey, intentionalClose: false, connection: 'connecting' };
+    session = { key: formatted, hostToken: null, role: 'viewer', ws: null, encryptionKey: encKey, intentionalClose: false, connection: 'connecting', fromLink };
     appliedVersion = 0;
     setButtonsForRole('viewer');
     refreshRoleIndicator();
     api.snapshot(formatted).then(async (snap) => {
       const joinable = utils?.canJoinSnapshot ? utils.canJoinSnapshot(snap) : Boolean(snap?.active);
       if (!joinable) {
-        alert('Session not active');
         session.intentionalClose = true;
         resetToIdle();
+        alert('Session not active');
+        if (fromLink) openJoinModal({ key: formatted, encryptionKey: encKey });
         return;
       }
       if (snap.content) {
@@ -781,9 +810,10 @@
       }
       connectViewer(formatted);
     }).catch((e) => {
-      alert(e.message || 'Failed to join session');
       session.intentionalClose = true;
       resetToIdle();
+      alert(e.message || 'Failed to join session');
+      if (fromLink) openJoinModal({ key: formatted, encryptionKey: encKey });
     });
   }
 
@@ -922,14 +952,19 @@
     }
   });
 
-  const urlParams = new URLSearchParams(location.search);
-  const cleanedPath = utils?.stripLegacyShareQuery?.(location.href);
+  const cleanedPath = utils?.canonicalizeShareLocation?.(location.href) || utils?.stripLegacyShareQuery?.(location.href);
   if (cleanedPath) {
     try { history.replaceState(null, '', cleanedPath); } catch {}
   }
-  const initialKey = urlParams.get('share');
-  const normalizedInitial = normalizeKey(initialKey);
-  if (validateKey(normalizedInitial)) {
-    openJoinModal({ key: normalizedInitial });
+  const parsedJoin = utils?.parseShareJoin?.(location.href) || {
+    key: new URLSearchParams(location.search).get('s') || new URLSearchParams(location.search).get('share'),
+    encryptionKey: ''
+  };
+  const normalizedInitial = normalizeKey(parsedJoin.key);
+  const normalizedEnc = normalizeEncryptionKey(parsedJoin.encryptionKey);
+  if (validateKey(normalizedInitial) && validateEncryptionKey(normalizedEnc)) {
+    joinByKey(normalizedInitial, normalizedEnc, { fromLink: true });
+  } else if (validateKey(normalizedInitial)) {
+    openJoinModal({ key: normalizedInitial, encryptionKey: normalizedEnc });
   }
 })();
