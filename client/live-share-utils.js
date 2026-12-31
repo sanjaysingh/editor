@@ -11,18 +11,53 @@
   const RECONNECT_GIVE_UP_MS = 60 * 1000;
   const EDITOR_WAIT_MS = 15000;
 
-  function buildShareLink(href, key) {
+  function buildShareLink(href, key, encryptionKey) {
     const currentUrl = new URL(href);
     const basePath = currentUrl.pathname.replace(/\/[^\/]*$/, '/');
-    return `${currentUrl.origin}${basePath}?share=${encodeURIComponent(key)}`;
+    let link = `${currentUrl.origin}${basePath}?s=${encodeURIComponent(key)}`;
+    if (encryptionKey) {
+      link += `#k=${encodeURIComponent(encryptionKey)}`;
+    }
+    return link;
+  }
+
+  function parseEncryptionHash(hash) {
+    const raw = String(hash || '').replace(/^#/, '');
+    if (!raw) return '';
+    if (raw.startsWith('k=')) {
+      try {
+        return decodeURIComponent(raw.slice(2));
+      } catch {
+        return raw.slice(2);
+      }
+    }
+    return raw;
+  }
+
+  function parseShareJoin(href) {
+    const url = new URL(href);
+    const key = url.searchParams.get('s') || url.searchParams.get('share') || '';
+    return {
+      key,
+      encryptionKey: parseEncryptionHash(url.hash)
+    };
+  }
+
+  function canonicalizeShareLocation(href) {
+    const url = new URL(href);
+    const parsed = parseShareJoin(href);
+    const hadLegacyShare = url.searchParams.has('share');
+    const hadLegacyFlag = url.searchParams.has('e');
+    if (!hadLegacyShare && !hadLegacyFlag) return null;
+    url.searchParams.delete('e');
+    url.searchParams.delete('share');
+    if (parsed.key) url.searchParams.set('s', parsed.key);
+    const search = url.searchParams.toString();
+    return `${url.pathname}${search ? `?${search}` : ''}${url.hash}`;
   }
 
   function stripLegacyShareQuery(href) {
-    const url = new URL(href);
-    if (!url.searchParams.has('e')) return null;
-    url.searchParams.delete('e');
-    const search = url.searchParams.toString();
-    return `${url.pathname}${search ? `?${search}` : ''}${url.hash}`;
+    return canonicalizeShareLocation(href);
   }
 
   function applySharedEditorState(ed, content, language, hooks) {
@@ -85,6 +120,8 @@
     RECONNECT_GIVE_UP_MS,
     EDITOR_WAIT_MS,
     buildShareLink,
+    parseShareJoin,
+    canonicalizeShareLocation,
     stripLegacyShareQuery,
     applySharedEditorState,
     utf8ByteLength,

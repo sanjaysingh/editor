@@ -471,7 +471,7 @@ async function createSession(request, env, ctx) {
       return json({ error: "failed to init" }, 500, corsHeaders(env, request));
     }
     const reqOrigin = request.headers.get("Origin") || new URL(request.url).origin;
-    const viewerUrl = `${reqOrigin}/?share=${key}`;
+    const viewerUrl = `${reqOrigin}/?s=${key}`;
     const ttlSeconds = Number(env.ROOM_TTL_SECONDS || 3600);
     return json({ key, hostToken, viewerUrl, ttlSeconds }, 200, corsHeaders(env, request));
   }
